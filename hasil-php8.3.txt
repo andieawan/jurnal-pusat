@@ -1,6 +1,6 @@
 PHPUnit 12.5.38 by Sebastian Bergmann and contributors.
 
-Runtime:       PHP 8.3.37
+Runtime:       PHP 8.3.38
 Configuration: /home/runner/work/jurnal-pusat/jurnal-pusat/phpunit.xml
 
 ...............................................................  63 / 196 ( 32%)
@@ -8,6 +8,6 @@ Configuration: /home/runner/work/jurnal-pusat/jurnal-pusat/phpunit.xml
 ............................................................... 189 / 196 ( 96%)
 .......                                                         196 / 196 (100%)
 
-Time: 00:12.028, Memory: 79.00 MB
+Time: 00:08.091, Memory: 79.00 MB
 
 OK (196 tests, 1527 assertions)
