@@ -32,6 +32,8 @@ Artisan::command('absensi:admin {username} {--nama=Administrator}', function (st
 })->purpose('Buat akun Administrator (superadmin)');
 
 // Backup harian — aktif bila cron menjalankan "php artisan schedule:run" tiap menit.
+Schedule::call(fn () => \App\Services\WaGateway::proses())->name('wa-wali-murid')->everyMinute()->withoutOverlapping(5)
+    ->when(fn () => \App\Services\WaGateway::aktif());
 Schedule::command('absensi:backup')->dailyAt('02:00')->timezone(config('absensi.timezone'));
 
 
@@ -83,3 +85,17 @@ if (config('pusat.enabled')) {
         }
     });
 }
+
+// Tes gateway WhatsApp: php artisan wa:tes 08123456789
+Artisan::command('wa:tes {nomor}', function (string $nomor) {
+    $telp = \App\Support\WhatsApp::normalize($nomor);
+    if (! $telp || ! \App\Services\WaGateway::aktif()) {
+        $this->error($telp ? 'WA_GATEWAY_URL belum diisi di .env.' : 'Nomor tidak valid.');
+
+        return 1;
+    }
+    $galat = \App\Services\WaGateway::kirimSatu($telp, 'Tes WhatsApp dari aplikasi Jurnal '.\App\Models\SchoolSetting::current()->school_name.'. Abaikan pesan ini.');
+    $galat ? $this->error($galat) : $this->info("Terkirim ke $telp.");
+
+    return $galat ? 1 : 0;
+})->purpose('Kirim pesan uji lewat gateway WhatsApp');

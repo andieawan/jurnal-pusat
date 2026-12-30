@@ -62,6 +62,8 @@ class AttendanceController extends Controller
         if ($tab === 'input') {
             $data['students'] = Student::active()->where('class_id', $c['classId'])->orderBy('nama')->get();
             $data['existing'] = Attendance::query()->scope($c['classId'], $c['subjectId'])->where('tanggal', $c['tanggal'])->get()->keyBy('student_id');
+            $data['waSiap'] = $c['mode'] === 'wali' && \App\Services\WaGateway::siap();
+            $data['waStatus'] = $data['waSiap'] ? \App\Models\WaKirim::where('tanggal', $c['tanggal'])->where('class_id', $c['classId'])->get()->keyBy('student_id') : collect();
         } else {
             $sessions = [];
             foreach (Attendance::query()->scope($c['classId'], $c['subjectId'])->get(['tanggal', 'status', 'recorded_via']) as $r) {
@@ -108,6 +110,22 @@ class AttendanceController extends Controller
         AccessService::revokeDelegation($this->me(), $token);
 
         return $this->back($c, ['tab' => 'riwayat'])->with('success', 'Tautan delegasi dicabut. Ketua kelas tidak bisa memakainya lagi.');
+    }
+
+    /** Wali kelas: kirim WA otomatis ke wali murid siswa yang tidak hadir pada tanggal itu (lewat gateway). */
+    public function waKirim(Request $request)
+    {
+        $c = $this->context($request);
+        $u = $this->me();
+        abort_unless($c['mode'] === 'wali' && ($u->isAdmin() || $u->isWaliOf((int) $c['classId'])), 403);
+        if (! \App\Services\WaGateway::siap()) {
+            return $this->back($c)->with('error', 'Gateway WhatsApp belum disiapkan. Hubungi admin.');
+        }
+        $h = \App\Services\WaGateway::antrekan($u, (int) $c['classId'], $c['tanggal']);
+        $msg = $h['antre'] ? "{$h['antre']} pesan masuk antrean dan terkirim bertahap dalam beberapa menit." : 'Tidak ada pesan baru untuk dikirim.';
+        $msg .= ($h['sudah'] ? " {$h['sudah']} sudah dikirim/antre sebelumnya." : '').($h['tanpaNomor'] ? " {$h['tanpaNomor']} siswa belum punya nomor HP orang tua." : '');
+
+        return $this->back($c)->with($h['antre'] ? 'success' : 'warning', $msg);
     }
 
     public function delegate(Request $request)

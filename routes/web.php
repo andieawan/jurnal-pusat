@@ -70,6 +70,7 @@ Route::middleware(['auth', 'auth.session'])->group(function () {
     Route::post('/absensi', [AttendanceController::class, 'store'])->name('attendance.store');
     Route::post('/absensi/hapus', [AttendanceController::class, 'destroy'])->name('attendance.destroy');
     Route::post('/absensi/delegasi', [AttendanceController::class, 'delegate'])->name('attendance.delegate');
+    Route::post('/absensi/wa', [AttendanceController::class, 'waKirim'])->middleware('throttle:10,1')->name('attendance.wa');
     Route::post('/absensi/info-kelas', [AttendanceController::class, 'boardCreate'])->name('attendance.board');
     Route::post('/absensi/info-kelas/{token}/cabut', [AttendanceController::class, 'boardRevoke'])->name('attendance.board.revoke');
     Route::post('/absensi/delegasi/{token}/cabut', [AttendanceController::class, 'revoke'])->name('attendance.revoke');

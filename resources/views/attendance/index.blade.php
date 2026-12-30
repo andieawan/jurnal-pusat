@@ -82,13 +82,26 @@
         @php($absent = $mode === 'wali' ? $students->filter(fn ($s) => isset($existing[$s->id]) && $existing[$s->id]->status !== 'H') : collect())
         @if($absent->isNotEmpty())
         <div class="card card-tight">
-            <div style="padding:14px 16px;border-bottom:1px solid var(--line2)"><h2>Kabari Orang Tua via WhatsApp</h2><small>Gratis — tombol membuka WhatsApp di HP/laptop Anda dengan pesan siap kirim. Periksa lalu tekan kirim.</small></div>
+            <div style="padding:14px 16px;border-bottom:1px solid var(--line2)"><h2>Kabari Orang Tua via WhatsApp</h2>
+                @if($waSiap ?? false)
+                    @php($belum = $absent->filter(fn ($s) => ($w = $waStatus[$s->id] ?? null) === null || $w->status === 'gagal' || ($w->status === 'terkirim' && $w->status_absen !== $existing[$s->id]->status))->count())
+                    <small>Tekan sekali: pesan terkirim otomatis dari nomor WA sekolah ke semua wali murid di bawah, bertahap beberapa pesan per menit. Tiap siswa hanya dikirimi sekali per tanggal.</small>
+                    <form method="post" action="{{ route('attendance.wa') }}" class="row" style="margin-top:8px" data-confirm="Kirim WhatsApp ke {{ $belum }} wali murid sekarang?">@csrf {!! $hidden() !!}
+                        <button class="btn btn-wa" data-busy="Mengantre…" @disabled(! $belum)>Kirim WA otomatis ke {{ $belum }} wali murid</button></form>
+                @else
+                    <small>Gratis — tombol membuka WhatsApp di HP/laptop Anda dengan pesan siap kirim. Periksa lalu tekan kirim.</small>
+                @endif
+            </div>
             @foreach($absent as $s)
                 @php($att = $existing[$s->id])
                 @php($wa = \App\Support\WhatsApp::link($s->telp_ortu, \App\Support\WhatsApp::attendanceMessage($s, $tanggal, $att->status, $att->notes, auth()->user()->nama)))
                 <div class="stu"><span class="lg {{ $att->status }}" aria-label="{{ ['I' => 'Izin', 'S' => 'Sakit', 'A' => 'Alpa'][$att->status] ?? $att->status }}">{{ $att->status }}</span>
                     <span class="nm"><b>{{ $s->nama }}</b><small>{{ $s->nama_ortu ? 'Ortu: '.$s->nama_ortu.' · ' : '' }}{{ \App\Support\WhatsApp::display($s->telp_ortu) }}</small></span>
-                    @if($wa)<a class="btn btn-sm btn-wa" target="_blank" rel="noopener" href="{{ $wa }}">Kirim WA</a>@else<span class="btn btn-sm" aria-disabled="true" title="Isi nomor HP orang tua di Admin → Data Siswa">No. HP belum ada</span>@endif
+                    @php($w = ($waStatus ?? collect())[$s->id] ?? null)
+                    @if($w && $w->status === 'terkirim')<span class="badge b-ok" title="{{ $w->terkirim_pada }}">✓ WA terkirim</span>
+                    @elseif($w && $w->status === 'antre')<span class="badge" title="{{ $w->galat }}">⏳ antre{{ $w->percobaan ? ' (coba ulang)' : '' }}</span>
+                    @elseif($w && $w->status === 'gagal')<span class="badge b-bad" title="{{ $w->galat }}">✗ gagal</span>@endif
+                    @if($wa)<a class="btn btn-sm btn-wa" target="_blank" rel="noopener" href="{{ $wa }}">{{ ($waSiap ?? false) ? 'Manual' : 'Kirim WA' }}</a>@else<span class="btn btn-sm" aria-disabled="true" title="Isi nomor HP orang tua di Admin → Data Siswa">No. HP belum ada</span>@endif
                 </div>
             @endforeach
         </div>

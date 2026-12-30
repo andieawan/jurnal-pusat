@@ -12,6 +12,15 @@ return [
         'nama' => env('ADMIN_NAMA', 'Administrator'),
     ],
     'trust_proxies' => (bool) env('TRUST_PROXIES', false),
+    // WhatsApp otomatis ke wali murid lewat gateway sendiri (GOWA). Kosongkan WA_GATEWAY_URL untuk mematikan (tombol wa.me manual tetap ada).
+    'wa' => [
+        'url' => env('WA_GATEWAY_URL', ''),          // mis. http://192.168.10.13:3000
+        'user' => env('WA_GATEWAY_USER', ''),
+        'pass' => env('WA_GATEWAY_PASS', ''),
+        'per_menit' => (int) env('WA_PER_MENIT', 4),  // pesan per menit (jeda acak di antaranya) — jangan dinaikkan banyak
+        'jeda_min' => (int) env('WA_JEDA_MIN', 8),
+        'jeda_maks' => (int) env('WA_JEDA_MAKS', 14),
+    ],
     'edit_window_days' => 7,     // batas ubah/hapus non-admin
     'min_attendance' => 85.0,    // syarat kehadiran minimal (%)
     // Identitas sekolah pada kop dokumen cetak (bisa diubah lewat .env)
