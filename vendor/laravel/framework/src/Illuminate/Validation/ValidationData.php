@@ -3,6 +3,7 @@
 namespace Illuminate\Validation;
 
 use Illuminate\Support\Arr;
+use Illuminate\Support\UndefinedValue;
 
 class ValidationData
 {
@@ -17,9 +18,9 @@ class ValidationData
     {
         $data = Arr::dot(static::initializeAttributeOnData($attribute, $masterData));
 
-        return array_merge($data, static::extractValuesForWildcards(
+        return static::extractValuesForWildcards(
             $masterData, $data, $attribute
-        ));
+        ) + $data;
     }
 
     /**
@@ -86,9 +87,9 @@ class ValidationData
     {
         $results = [];
 
-        $value = Arr::get($masterData, $attribute, '__missing__');
+        $value = Arr::get($masterData, $attribute, new UndefinedValue);
 
-        if ($value !== '__missing__') {
+        if (! $value instanceof UndefinedValue) {
             Arr::set($results, $attribute, $value);
         }
 

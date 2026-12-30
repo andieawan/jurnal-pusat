@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace GuzzleHttp\Handler;
 
 use GuzzleHttp\Psr7;
-use GuzzleHttp\Utils;
 
 /**
  * @internal
@@ -25,8 +24,10 @@ final class HeaderProcessor
      *
      * @throws \RuntimeException
      */
-    public static function parseHeaders(array $headers): array
-    {
+    public static function parseHeaders(
+        #[\SensitiveParameter]
+        array $headers
+    ): array {
         if ($headers === []) {
             throw new \RuntimeException('Expected a non-empty array of header data');
         }
@@ -61,19 +62,67 @@ final class HeaderProcessor
             throw new \RuntimeException('HTTP status code is invalid');
         }
 
-        $reason = $parts[2] ?? null;
+        $reason = isset($parts[2]) ? \rtrim($parts[2], " \t") : null;
 
         if ($reason !== null && !\preg_match('/^[\x09\x20-\x7E\x80-\xFF]*$/D', $reason)) {
             throw new \RuntimeException('HTTP reason phrase is invalid');
         }
 
+        $lines = [];
+        $folds = [];
+        $foldable = false;
         foreach ($headers as $header) {
-            if (\strpos($header, ':') === false) {
+            if ($header === '' || $header[0] === ' ' || $header[0] === "\t") {
+                if (!$foldable) {
+                    throw new \RuntimeException('HTTP header line is invalid');
+                }
+
+                $continuation = \trim($header, " \t");
+                if ($continuation !== '') {
+                    $folds[\count($lines) - 1][] = $continuation;
+                }
+
+                continue;
+            }
+
+            // A field name is a token directly followed by the colon.
+            if (\preg_match('/^([a-zA-Z0-9\'`#$%&*+.^_|~!-]+):/', $header, $matches) !== 1) {
                 throw new \RuntimeException('HTTP header line is invalid');
             }
+
+            // The transport frames the body without the folded part of these.
+            $name = Psr7\Utils::asciiToLower($matches[1]);
+            $foldable = $name !== 'content-length' && $name !== 'transfer-encoding';
+            $lines[] = $header;
         }
 
-        return [$version, (int) $status, $reason, Utils::headersFromLines($headers)];
+        // An obsolete line fold is replaced with a single space. Each line is
+        // joined once so that many folds take linear time.
+        foreach ($folds as $index => $continuations) {
+            $lines[$index] = \rtrim($lines[$index], " \t").' '.\implode(' ', $continuations);
+        }
+
+        return [$version, (int) $status, $reason, self::headersFromLines($lines)];
+    }
+
+    /**
+     * Parses an array of header lines into an associative array of headers.
+     *
+     * @param iterable $lines Header lines array of strings in the following
+     *                        format: "Name: Value"
+     */
+    public static function headersFromLines(
+        #[\SensitiveParameter]
+        iterable $lines
+    ): array {
+        $headers = [];
+
+        foreach ($lines as $line) {
+            $parts = \explode(':', $line, 2);
+            $headers[\trim($parts[0], " \n\r\t\0\x0B")][] = isset($parts[1]) ? \trim($parts[1], " \n\r\t\0\x0B") : null;
+        }
+
+        return $headers;
     }
 
     public static function isStatusLineCandidate(string $line): bool
@@ -164,18 +213,21 @@ final class HeaderProcessor
      * @param array<string, string[]> $headers
      *
      * @throws \RuntimeException when Content-Length is malformed, conflicting,
-     *                           or combined with Transfer-Encoding
+     *                           or combined with Transfer-Encoding, or when a
+     *                           transfer coding is unsupported or follows
+     *                           chunked on the same field line
      */
     public static function validateResponseFraming(
         string $method,
         int $status,
+        #[\SensitiveParameter]
         array $headers
     ): ?string {
         if (!self::responseCanHaveBody($method, $status)) {
             return null;
         }
 
-        $normalizedKeys = Utils::normalizeHeaderKeys($headers);
+        $normalizedKeys = self::normalizeHeaderKeys($headers);
         $contentLength = self::removeHeader('Content-Length', $headers);
 
         try {
@@ -188,7 +240,58 @@ final class HeaderProcessor
             throw new \RuntimeException('A response must not contain both Content-Length and Transfer-Encoding');
         }
 
+        self::parseTransferEncoding($headers);
+
         return $length;
+    }
+
+    /**
+     * Returns whether the response uses the chunked transfer coding.
+     *
+     * Guzzle never asks for a transfer coding, so like libcurl 8.14 and newer
+     * it accepts only identity and chunked, with nothing but chunked after
+     * chunked on the same field line. Empty list elements are ignored.
+     *
+     * @param array<string, string[]> $headers
+     *
+     * @throws \RuntimeException when a coding is unsupported or follows chunked
+     *                           on the same field line
+     */
+    public static function parseTransferEncoding(
+        #[\SensitiveParameter]
+        array $headers
+    ): bool {
+        $chunked = false;
+
+        foreach ($headers as $name => $values) {
+            if (!Psr7\Utils::caselessEquals((string) $name, 'Transfer-Encoding')) {
+                continue;
+            }
+
+            foreach ($values as $value) {
+                $afterChunked = false;
+                foreach (\explode(',', $value) as $coding) {
+                    $coding = \trim($coding, " \t");
+                    if ($coding === '') {
+                        continue;
+                    }
+
+                    if (Psr7\Utils::caselessEquals($coding, 'chunked')) {
+                        $chunked = true;
+                        $afterChunked = true;
+                    } elseif ($afterChunked) {
+                        throw new \RuntimeException('Invalid Transfer-Encoding response header: chunked is not the final transfer coding');
+                    } elseif (!Psr7\Utils::caselessEquals($coding, 'identity')) {
+                        throw new \RuntimeException(\sprintf(
+                            'Invalid Transfer-Encoding response header: unsupported transfer coding "%s"',
+                            Psr7\DiagnosticValue::escape($coding)
+                        ));
+                    }
+                }
+            }
+        }
+
+        return $chunked;
     }
 
     /**
@@ -214,6 +317,20 @@ final class HeaderProcessor
     }
 
     /**
+     * Creates an associative array of lowercase header names to the actual
+     * header casing.
+     */
+    public static function normalizeHeaderKeys(array $headers): array
+    {
+        $result = [];
+        foreach (\array_keys($headers) as $key) {
+            $result[Psr7\Utils::asciiToLower((string) $key)] = $key;
+        }
+
+        return $result;
+    }
+
+    /**
      * Whether a response uses ordinary body framing. A response to HEAD, a
      * response with a 1xx, 204, or 304 status code, or a 2xx response to
      * CONNECT never has a body, whatever its framing headers claim. A 205
@@ -233,12 +350,20 @@ final class HeaderProcessor
      *
      * @return list<string>
      */
-    private static function getLastHeaderBlock(array $headers): array
-    {
+    private static function getLastHeaderBlock(
+        #[\SensitiveParameter]
+        array $headers
+    ): array {
         $lastStatusLine = 0;
 
         foreach ($headers as $index => $line) {
-            if (self::isStatusLineCandidate($line)) {
+            if ($index > 0 && self::isStatusLineCandidate($line)) {
+                // Only an interim response or a leading empty line is followed by
+                // another header block.
+                if ($headers[$lastStatusLine] !== '' && \preg_match('/^HTTP\/[0-9]+(?:\.[0-9]+)? (?:100|10[2-9]|1[1-9][0-9])(?: |$)/iD', $headers[$lastStatusLine]) !== 1) {
+                    throw new \RuntimeException('HTTP header line is invalid');
+                }
+
                 $lastStatusLine = $index;
             }
         }

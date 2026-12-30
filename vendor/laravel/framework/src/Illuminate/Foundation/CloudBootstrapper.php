@@ -15,7 +15,10 @@ use Illuminate\Foundation\Bootstrap\LoadConfiguration;
 use Illuminate\Foundation\Cloud\Events;
 use Illuminate\Foundation\Cloud\ExceptionReporter;
 use Illuminate\Foundation\Cloud\FailedJobProvider;
+use Illuminate\Foundation\Cloud\JsonFormatter;
+use Illuminate\Foundation\Cloud\LineFormatter;
 use Illuminate\Foundation\Cloud\QueueConnector;
+use Illuminate\Foundation\Cloud\SocketHandler;
 use Illuminate\Foundation\Exceptions\Renderer\Mappers\BladeMapper;
 use Illuminate\Log\Context\Events\ContextDehydrating;
 use Illuminate\Queue\Connectors\SqsConnector;
@@ -27,9 +30,12 @@ use Illuminate\Support\ConfigurationUrlParser;
 use Illuminate\Support\Env;
 use Illuminate\Support\Str;
 use Laravel\Octane\Events\RequestReceived;
-use Monolog\Handler\SocketHandler;
 use PDO;
 use Throwable;
+
+use function is_array;
+use function is_null;
+use function is_string;
 
 class CloudBootstrapper
 {
@@ -39,10 +45,10 @@ class CloudBootstrapper
     public static function bootstrapping(Application $app, string $bootstrapper): void
     {
         (match ($bootstrapper) {
-            BootProviders::class => function () use ($app) {
+            BootProviders::class => function () use ($app): void {
                 static::bootManagedQueues($app);
             },
-            default => fn () => true,
+            default => fn (): bool => true,
         })();
     }
 
@@ -52,19 +58,20 @@ class CloudBootstrapper
     public static function bootstrapped(Application $app, string $bootstrapper): void
     {
         (match ($bootstrapper) {
-            LoadConfiguration::class => function () use ($app) {
+            LoadConfiguration::class => function () use ($app): void {
                 static::configureDisks($app);
                 static::configureReadReplicaConnection($app);
                 static::configurePostgresConnections($app);
                 static::configureManagedQueues($app);
                 static::configureQueueCredentialCaching($app);
+                static::configureExceptions($app);
             },
-            HandleExceptions::class => function () use ($app) {
+            HandleExceptions::class => function () use ($app): void {
                 static::configureCloudLogging($app);
                 static::registerEvents($app);
                 static::registerExceptionReporting($app);
             },
-            default => fn () => true,
+            default => fn (): bool => true,
         })();
     }
 
@@ -279,14 +286,14 @@ class CloudBootstrapper
             return;
         }
 
-        $app->bind(QueueConnector::class, fn ($app) => new QueueConnector(new SqsConnector, $app));
+        $app->bind(QueueConnector::class, fn ($app): QueueConnector => new QueueConnector(new SqsConnector, $app));
 
         $app['queue']->addConnector('cloud', $app->factory(QueueConnector::class));
 
         $failer = $app['queue.failer'];
         unset($app['queue.failer']);
 
-        $app->singleton('queue.failer', fn ($app) => new FailedJobProvider(
+        $app->singleton('queue.failer', fn ($app): FailedJobProvider => new FailedJobProvider(
             $failer, $app[Events::class], $app['encrypter'],
             $app->bound(ExceptionReporter::class) ? $app[ExceptionReporter::class] : null,
         ));
@@ -301,12 +308,14 @@ class CloudBootstrapper
             'includeStacktraces' => true,
         ]);
 
+        $useLineFormatter = ($_ENV['LARAVEL_CLOUD_LOG_FORMAT'] ?? $_SERVER['LARAVEL_CLOUD_LOG_FORMAT'] ?? null) === 'line';
+
         $channel = [
             'driver' => 'monolog',
             'level' => $_ENV['LOG_LEVEL'] ?? $_SERVER['LOG_LEVEL'] ?? 'debug',
             'handler' => SocketHandler::class,
-            'formatter' => LaravelCloudJsonFormatter::class,
-            'formatter_with' => [
+            'formatter' => $useLineFormatter ? LineFormatter::class : JsonFormatter::class,
+            'formatter_with' => $useLineFormatter ? [] : [
                 'includeStacktraces' => true,
             ],
             'with' => [
@@ -324,12 +333,26 @@ class CloudBootstrapper
     }
 
     /**
+     * Configure the Laravel Cloud exception reporting if applicable.
+     *
+     * @throws \JsonException
+     */
+    public static function configureExceptions(Application $app): void
+    {
+        if (! isset($_SERVER['LARAVEL_CLOUD_EXCEPTIONS'])) {
+            return;
+        }
+
+        $app['config']->set('_cloud.exceptions', json_decode($_SERVER['LARAVEL_CLOUD_EXCEPTIONS'], associative: true, flags: JSON_THROW_ON_ERROR));
+    }
+
+    /**
      * Register the Laravel Cloud exception reporter if applicable.
      */
     public static function registerExceptionReporting(Application $app): void
     {
         try {
-            if (! isset($_SERVER['LARAVEL_CLOUD_EXCEPTIONS'])) {
+            if (! is_array($config = $app['config']->get('_cloud.exceptions'))) {
                 return;
             }
 
@@ -339,7 +362,7 @@ class CloudBootstrapper
                 'redact_request_payload_fields' => ['_token', 'password', 'password_confirmation', 'current_password'],
                 'redact_headers' => ['Authorization', 'Cookie', 'Proxy-Authorization', 'X-CSRF-TOKEN', 'X-XSRF-TOKEN'],
                 'redact_command_input_fields' => ['token', 'password', 'key', 'secret'],
-                ...json_decode($_SERVER['LARAVEL_CLOUD_EXCEPTIONS'], associative: true, flags: JSON_THROW_ON_ERROR),
+                ...$config,
             ];
 
             $exceptionReporter = $app->instance(ExceptionReporter::class, new ExceptionReporter(
@@ -350,9 +373,17 @@ class CloudBootstrapper
             ));
 
             // Defer registration of the reporter until exception handler is resolved...
-            $registerReporter = function ($handler) use ($exceptionReporter) {
+            $reportableRegistered = false;
+
+            $registerReporter = function ($handler) use ($exceptionReporter, &$reportableRegistered): void {
+                if ($reportableRegistered) {
+                    return;
+                }
+
                 try {
                     $handler->reportable($exceptionReporter);
+
+                    $reportableRegistered = true;
                 } catch (Throwable) {
                     //
                 }
@@ -367,7 +398,7 @@ class CloudBootstrapper
             if (! $app->runningInConsole()) {
                 $app['events']->listen(fn (RequestReceived $event) => $exceptionReporter->prepareForOctaneRequest());
 
-                $app['events']->listen(function (Logout $event) use ($exceptionReporter) {
+                $app['events']->listen(function (Logout $event) use ($exceptionReporter): void {
                     if ($event->user !== null) {
                         $exceptionReporter->rememberUser($event->user);
                     }
@@ -375,7 +406,7 @@ class CloudBootstrapper
             } else {
                 $preparedForCommand = false;
 
-                $app['events']->listen(function (CommandStarting $event) use ($exceptionReporter, &$preparedForCommand) {
+                $app['events']->listen(function (CommandStarting $event) use ($exceptionReporter, &$preparedForCommand): void {
                     if (! $preparedForCommand) {
                         $exceptionReporter->prepareForCommand($event->command, $event->input);
 
@@ -383,7 +414,7 @@ class CloudBootstrapper
                     }
                 });
 
-                $app['events']->listen(function (JobPopped $event) use ($exceptionReporter) {
+                $app['events']->listen(function (JobPopped $event) use ($exceptionReporter): void {
                     if ($event->job !== null) {
                         $exceptionReporter->prepareForJob($event->job);
                     }
@@ -405,13 +436,13 @@ class CloudBootstrapper
      */
     public static function registerEvents(Application $app): void
     {
-        $app->singleton(Events::class, fn () => new Events(CloudBootstrapper::socket()));
+        $app->singleton(Events::class, fn (): Events => new Events(CloudBootstrapper::socket()));
     }
 
     /**
      * The cloud socket address.
      */
-    protected static function socket(): string
+    public static function socket(): string
     {
         return $_ENV['LARAVEL_CLOUD_LOG_SOCKET'] ??
             $_SERVER['LARAVEL_CLOUD_LOG_SOCKET'] ??

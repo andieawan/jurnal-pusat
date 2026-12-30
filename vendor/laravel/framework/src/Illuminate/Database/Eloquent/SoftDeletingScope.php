@@ -75,7 +75,7 @@ class SoftDeletingScope implements Scope
         $builder->macro('restore', function (Builder $builder) {
             $builder->withTrashed();
 
-            return $builder->update([$builder->getModel()->getDeletedAtColumn() => null]);
+            return $builder->update([$this->getDeletedAtColumn($builder) => null]);
         });
     }
 
@@ -90,7 +90,7 @@ class SoftDeletingScope implements Scope
         $builder->macro('restoreOrCreate', function (Builder $builder, array $attributes = [], array $values = []) {
             $builder->withTrashed();
 
-            return tap($builder->firstOrCreate($attributes, $values), function ($instance) {
+            return tap($builder->firstOrCreate($attributes, $values), function ($instance): void {
                 $instance->restore();
             });
         });
@@ -107,7 +107,7 @@ class SoftDeletingScope implements Scope
         $builder->macro('createOrRestore', function (Builder $builder, array $attributes = [], array $values = []) {
             $builder->withTrashed();
 
-            return tap($builder->createOrFirst($attributes, $values), function ($instance) {
+            return tap($builder->createOrFirst($attributes, $values), function ($instance): void {
                 $instance->restore();
             });
         });

@@ -5,16 +5,28 @@ namespace Illuminate\Queue\Console;
 use DateTimeInterface;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Encryption\Encrypter;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Events\CallQueuedListener;
+use Illuminate\Queue\Attributes\ReadsQueueAttributes;
+use Illuminate\Queue\Attributes\RetryFor;
 use Illuminate\Queue\Events\JobRetryRequested;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Enumerable;
+use Illuminate\Support\InteractsWithTime;
+use ReflectionClass;
 use RuntimeException;
 use Symfony\Component\Console\Attribute\AsCommand;
+
+use function count;
+use function is_null;
+use function is_object;
 
 #[AsCommand(name: 'queue:retry')]
 class RetryCommand extends Command
 {
+    use InteractsWithTime, ReadsQueueAttributes;
+
     /**
      * The console command signature.
      *
@@ -131,7 +143,6 @@ class RetryCommand extends Command
     /**
      * Get the job IDs ranges, if applicable.
      *
-     * @param  array  $ranges
      * @return array
      */
     protected function getJobIdsByRanges(array $ranges)
@@ -199,14 +210,37 @@ class RetryCommand extends Command
             return json_encode($payload);
         }
 
-        $instance = $this->getInstanceFromPayload($payload);
+        try {
+            $instance = $this->getInstanceFromPayload($payload);
+        } catch (ModelNotFoundException) {
+            return json_encode($payload);
+        }
 
-        if (is_object($instance) && ! $instance instanceof \__PHP_Incomplete_Class && method_exists($instance, 'retryUntil')) {
-            $retryUntil = $instance->retryUntil();
+        if (! is_object($instance) || $instance instanceof \__PHP_Incomplete_Class) {
+            return json_encode($payload);
+        }
+
+        $data = [];
+
+        if ($instance instanceof CallQueuedListener) {
+            if (! class_exists($instance->class)) {
+                return json_encode($payload);
+            }
+
+            $data = array_values($instance->data);
+
+            $instance = (new ReflectionClass($instance->class))
+                ->newInstanceWithoutConstructor();
+        }
+
+        if (method_exists($instance, 'retryUntil')) {
+            $retryUntil = $instance->retryUntil(...$data);
 
             $payload['retryUntil'] = $retryUntil instanceof DateTimeInterface
                 ? $retryUntil->getTimestamp()
                 : $retryUntil;
+        } elseif (! is_null($retryFor = $this->getAttributeValue($instance, RetryFor::class))) {
+            $payload['retryUntil'] = $this->availableAt($retryFor);
         }
 
         return json_encode($payload);
@@ -215,7 +249,6 @@ class RetryCommand extends Command
     /**
      * Get the queueable options from the job.
      *
-     * @param  $queue
      * @param  \stdClass  $job
      * @return array
      */
@@ -231,7 +264,13 @@ class RetryCommand extends Command
             return [];
         }
 
-        return $queue->getQueueableOptions($this->getInstanceFromPayload($payload), $job->queue, $job->payload);
+        try {
+            $instance = $this->getInstanceFromPayload($payload);
+        } catch (ModelNotFoundException) {
+            return [];
+        }
+
+        return $queue->getQueueableOptions($instance, $job->queue, $job->payload);
     }
 
     /**

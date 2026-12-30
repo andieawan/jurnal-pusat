@@ -19,6 +19,7 @@ use Carbon\Exceptions\InvalidCastException;
 use Carbon\Exceptions\InvalidIntervalException;
 use Carbon\Exceptions\InvalidPeriodDateException;
 use Carbon\Exceptions\InvalidPeriodParameterException;
+use Carbon\Exceptions\LocalSettingSafetyException;
 use Carbon\Exceptions\NotACarbonClassException;
 use Carbon\Exceptions\NotAPeriodException;
 use Carbon\Exceptions\PeriodFilterSafetyException;
@@ -46,6 +47,7 @@ use ReflectionException;
 use ReturnTypeWillChange;
 use RuntimeException;
 use Throwable;
+use Time\Duration;
 
 // @codeCoverageIgnoreStart
 require PHP_VERSION < 8.2
@@ -559,6 +561,12 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
      */
     protected static function addMissingParts(string $source, string $target): string
     {
+        // A date never needs more than a few dozen characters; a longer target would only
+        // build a pattern PCRE refuses to compile, emitting a warning on the way.
+        if (\strlen($target) > 255) {
+            return $target;
+        }
+
         $pattern = '/'.preg_replace('/\d+/', '[0-9]+', preg_quote($target, '/')).'$/';
 
         $result = preg_replace($pattern, $target, $source, 1, $count);
@@ -782,6 +790,7 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
                         $argument,
                     )) ||
                     $argument instanceof DateInterval ||
+                    $argument instanceof Duration ||
                     $argument instanceof Closure ||
                     $argument instanceof Unit
                 ) &&
@@ -968,8 +977,8 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
     /**
      * Change the period date interval.
      *
-     * @param DateInterval|Unit|string|int $interval
-     * @param Unit|string                  $unit     the unit of $interval if it's a number
+     * @param DateInterval|Duration|Unit|string|int $interval
+     * @param Unit|string                           $unit     the unit of $interval if it's a number
      *
      * @throws InvalidIntervalException
      *
@@ -985,7 +994,7 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
             $unit = $unit->name;
         }
 
-        if (!$interval = CarbonInterval::make($interval, $unit)) {
+        if (!$interval = self::makeCarbonInterval($interval, $unit)) {
             throw new InvalidIntervalException('Invalid interval.');
         }
 
@@ -1614,11 +1623,15 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
     {
         if (!method_exists($className, 'instance')) {
             if (is_a($className, DatePeriod::class, true)) {
+                $end = $this->getEndDate();
+
                 return new $className(
                     $this->rawDate($this->getStartDate()),
                     $this->getDateInterval(),
-                    $this->getEndDate() ? $this->rawDate($this->getIncludedEndDate()) : $this->getRecurrences(),
-                    $this->isStartExcluded() ? DatePeriod::EXCLUDE_START_DATE : 0,
+                    $end ? $this->rawDate($this->getIncludedEndDate()) : $this->getRecurrences(),
+                    ($this->isStartExcluded() ? DatePeriod::EXCLUDE_START_DATE : 0) |
+                    // Since PHP 8.2, DatePeriod can include this end date instead of stopping before it
+                    ($end && \defined('DatePeriod::INCLUDE_END_DATE') ? DatePeriod::INCLUDE_END_DATE : 0),
                 );
             }
 
@@ -2376,6 +2389,13 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
 
     public function __unserialize(array $data): void
     {
+        // Setters return a modified copy once an immutable period is constructed,
+        // so the flag is only restored after the values are set on the current instance.
+        // Filtered before anything else so the parent::__unserialize() fallback also gets safe data.
+        $data = LocalSettingSafetyException::filter($data, static::class);
+        $constructed = $this->constructed;
+        $this->constructed = false;
+
         try {
             $values = array_combine(
                 array_map(
@@ -2384,6 +2404,10 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
                 ),
                 $data,
             );
+
+            if (\is_bool($values['constructed'] ?? null)) {
+                $constructed = $values['constructed'];
+            }
 
             if (isset($values['dateClass'])) {
                 NotACarbonClassException::expectCarbonInterface($values['dateClass']);
@@ -2432,7 +2456,7 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
                     'start' => 'startDate',
                     'interval' => $this->setDateInterval(...),
                     'end' => 'endDate',
-                    'key' => null,
+                    'key', 'constructed' => null,
                     'include_start_date' => function (bool $included): void {
                         $this->excludeStartDate(!$included);
                     },
@@ -2446,7 +2470,7 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
                     continue;
                 }
 
-                if (\is_callable($property)) {
+                if ($property instanceof Closure) {
                     $property($value);
 
                     continue;
@@ -2482,6 +2506,8 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
 
             parent::__unserialize($data);
             // @codeCoverageIgnoreEnd
+        } finally {
+            $this->constructed = $constructed;
         }
     }
 
@@ -2590,17 +2616,23 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
             return; // @codeCoverageIgnore
         }
 
-        // Default interval if not set (matches __construct logic)
-        $interval = $this->dateInterval ?? \Carbon\CarbonInterval::day();
+        // During construction, the parent DatePeriod is initialized once at the end of __construct().
+        if (!$this->constructed) {
+            return;
+        }
 
-        // Reinitialize the parent DatePeriod to update $start, $end, etc.
-        // This mirrors the logic in __construct and initializeSerialization.
-        parent::__construct(
+        // Calling parent::__construct() again on an already initialized DatePeriod leaks its previous
+        // start, end and interval in PHP, so the native properties are refreshed through
+        // DatePeriod::__unserialize() instead, which releases them.
+        // The same native state is then computed as with parent::__construct() so both stay in sync.
+        $native = new DatePeriod(
             $this->startDate,
-            $interval,
+            $this->dateInterval ?? CarbonInterval::day(),
             $this->endDate ?? max(1, min(2147483639, $this->recurrences ?? 1)),
             $this->options ?? 0,
         );
+
+        parent::__unserialize($native->__serialize());
     }
 
     /**
@@ -2706,7 +2738,7 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
      * Return the Carbon instance passed through, a now instance in the same timezone
      * if null given or parse the input if string given.
      *
-     * @param \Carbon\Carbon|\Carbon\CarbonPeriod|\Carbon\CarbonInterval|\DateInterval|\DatePeriod|\DateTimeInterface|string|null $date
+     * @param \Carbon\Carbon|\Carbon\CarbonPeriod|\Carbon\CarbonInterval|\Time\Duration|\DateInterval|\DatePeriod|\DateTimeInterface|string|null $date
      *
      * @return \Carbon\CarbonInterface
      */
@@ -2900,5 +2932,14 @@ class CarbonPeriod extends DatePeriodBase implements Countable, JsonSerializable
         $period->handleChangedParameters();
 
         return $period;
+    }
+
+    private static function makeCarbonInterval(mixed $interval, Unit|string|null $unit = null): ?CarbonInterval
+    {
+        if ($unit === null && $interval instanceof CarbonInterval) {
+            return clone $interval;
+        }
+
+        return CarbonInterval::make($interval, $unit);
     }
 }

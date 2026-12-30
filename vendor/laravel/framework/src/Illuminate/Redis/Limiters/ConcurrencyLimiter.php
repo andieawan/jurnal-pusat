@@ -4,40 +4,16 @@ namespace Illuminate\Redis\Limiters;
 
 use Illuminate\Contracts\Redis\LimiterTimeoutException;
 use Illuminate\Redis\Connections\Connection;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Throwable;
 
+use function count;
+use function is_callable;
+
 class ConcurrencyLimiter
 {
-    /**
-     * The Redis factory implementation.
-     *
-     * @var \Illuminate\Redis\Connections\Connection
-     */
-    protected $redis;
-
-    /**
-     * The name of the limiter.
-     *
-     * @var string
-     */
-    protected $name;
-
-    /**
-     * The allowed number of concurrent tasks.
-     *
-     * @var int
-     */
-    protected $maxLocks;
-
-    /**
-     * The number of seconds a slot should be maintained.
-     *
-     * @var int
-     */
-    protected $releaseAfter;
-
     /**
      * The cluster-safe key prefix for lock slots.
      *
@@ -48,17 +24,17 @@ class ConcurrencyLimiter
     /**
      * Create a new concurrency limiter instance.
      *
-     * @param  \Illuminate\Redis\Connections\Connection  $redis
-     * @param  string  $name
-     * @param  int  $maxLocks
-     * @param  int  $releaseAfter
+     * @param  \Illuminate\Redis\Connections\Connection  $redis  The Redis factory implementation.
+     * @param  string  $name  The name of the limiter.
+     * @param  int  $maxLocks  The allowed number of concurrent tasks.
+     * @param  int  $releaseAfter  The number of seconds a slot should be maintained.
      */
-    public function __construct($redis, $name, $maxLocks, $releaseAfter)
-    {
-        $this->name = $name;
-        $this->redis = $redis;
-        $this->maxLocks = $maxLocks;
-        $this->releaseAfter = $releaseAfter;
+    public function __construct(
+        protected $redis,
+        protected $name,
+        protected $maxLocks,
+        protected $releaseAfter,
+    ) {
     }
 
     /**
@@ -74,12 +50,12 @@ class ConcurrencyLimiter
      */
     public function block($timeout, $callback = null, $sleep = 250)
     {
-        $starting = time();
+        $starting = Carbon::now()->getTimestamp();
 
         $id = Str::random(20);
 
         while (! $slot = $this->acquire($id)) {
-            if (time() - $timeout >= $starting) {
+            if (Carbon::now()->getTimestamp() - $timeout >= $starting) {
                 throw new LimiterTimeoutException;
             }
 
@@ -88,7 +64,7 @@ class ConcurrencyLimiter
 
         if (is_callable($callback)) {
             try {
-                return tap($callback(), function () use ($slot, $id) {
+                return tap($callback(), function () use ($slot, $id): void {
                     $this->release($slot, $id);
                 });
             } catch (Throwable $exception) {
@@ -111,7 +87,7 @@ class ConcurrencyLimiter
     {
         $prefix = $this->getPrefix();
 
-        $slots = array_map(function ($i) use ($prefix) {
+        $slots = array_map(function ($i) use ($prefix): string {
             return $prefix.$i;
         }, range(1, $this->maxLocks));
 
@@ -184,11 +160,9 @@ LUA;
      */
     protected function getPrefix()
     {
-        if (is_null($this->prefix)) {
-            $this->prefix = $this->redis->isCluster() && ! Connection::hasHashTag($this->name)
-                ? '{'.$this->name.'}'
-                : $this->name;
-        }
+        $this->prefix ??= $this->redis->isCluster() && ! Connection::hasHashTag($this->name)
+            ? '{'.$this->name.'}'
+            : $this->name;
 
         return $this->prefix;
     }

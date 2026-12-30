@@ -11,6 +11,8 @@ use Illuminate\Queue\TimeoutExceededException;
 use Illuminate\Support\InteractsWithTime;
 use Throwable;
 
+use function in_array;
+
 abstract class Job
 {
     use InteractsWithTime;
@@ -227,7 +229,7 @@ abstract class Job
     /**
      * Determine if the current database transaction should be rolled back to level zero.
      *
-     * @param  \Throwable  $e
+     * @param  \Throwable|null  $e
      * @return bool
      */
     protected function shouldRollBackDatabaseTransaction($e)

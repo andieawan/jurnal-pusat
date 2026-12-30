@@ -72,6 +72,11 @@ class SetCookie
             } else {
                 foreach (\array_keys(self::DEFAULTS) as $search) {
                     if (Psr7\Utils::caselessEquals($search, $key)) {
+                        // The name and value come only from the first pair.
+                        if ($search === 'Name' || $search === 'Value') {
+                            continue 2;
+                        }
+
                         if ($search === 'Max-Age') {
                             if (\is_string($value) && \preg_match('/^[+-]?[0-9]+$/D', $value) === 1) {
                                 $maxAge = self::parseNumericInteger($value);
@@ -79,6 +84,15 @@ class SetCookie
                                     $data[$search] = $maxAge;
                                 }
                             }
+                        } elseif ($search === 'Expires' && \is_string($value) && $value !== '' && !\is_numeric($value)) {
+                            // PHP moves a date forward to the weekday it names
+                            if (\preg_match('/^(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*[\s,]+((?:\w+[\s,-]+){2}\d.*)/is', $value, $matches) === 1) {
+                                $value = $matches[1];
+                            }
+                            // A date without a time zone is in UTC, RFC 6265 section 5.1.1
+                            $date = \date_create($value, new \DateTimeZone('UTC'));
+                            // As a date string, so that one past 2038 is a session cookie on 32-bit PHP
+                            $data[$search] = $date === false ? null : $date->format('@U');
                         } elseif ($search === 'Secure' || $search === 'Discard' || $search === 'HttpOnly') {
                             if ($value) {
                                 $data[$search] = true;
@@ -94,6 +108,11 @@ class SetCookie
                 }
                 $data[$key] = $value;
             }
+        }
+
+        // Max-Age takes precedence over Expires, RFC 6265 section 5.3
+        if ($data['Max-Age'] !== null) {
+            $data['Expires'] = null;
         }
 
         return new self($data);
@@ -155,9 +174,9 @@ class SetCookie
             $this->data[$key] = $data[$key];
         }
 
-        // Extract the Expires value and turn it into a UNIX timestamp if needed
+        // Derive Expires from Max-Age unless the data already carries one
         $maxAge = $this->getMaxAge();
-        if ($maxAge !== null) {
+        if ($maxAge !== null && $this->getExpires() === null) {
             $this->setExpires(self::maxAgeToExpires($maxAge, \time()));
         }
     }

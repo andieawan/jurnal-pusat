@@ -15,8 +15,6 @@ class GenericUser implements UserContract
 
     /**
      * Create a new generic User object.
-     *
-     * @param  array  $attributes
      */
     public function __construct(array $attributes)
     {
@@ -76,7 +74,7 @@ class GenericUser implements UserContract
     /**
      * Set the "remember me" token value.
      *
-     * @param  string  $value
+     * @param  string|null  $value
      * @return void
      */
     public function setRememberToken($value)

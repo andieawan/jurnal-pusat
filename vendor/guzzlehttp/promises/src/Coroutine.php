@@ -72,6 +72,10 @@ final class Coroutine implements PromiseInterface
             while (isset($this->currentPromise)) {
                 $this->currentPromise->wait();
             }
+        }, function (): void {
+            if (isset($this->currentPromise)) {
+                $this->currentPromise->cancel();
+            }
         });
         try {
             $this->nextCoroutine($this->generator->current());
@@ -146,7 +150,12 @@ final class Coroutine implements PromiseInterface
     public function cancel(): void
     {
         if (isset($this->currentPromise)) {
-            $this->currentPromise->cancel();
+            $current = $this->currentPromise;
+            $current->cancel();
+            if ($this->currentPromise === $current) {
+                // Keep the result's cancel function from cancelling it again.
+                $this->currentPromise = null;
+            }
         }
 
         $this->result->cancel();

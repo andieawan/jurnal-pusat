@@ -13,13 +13,20 @@ use Illuminate\Mail\MailManager;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
+use Illuminate\Support\Traits\Conditionable;
 use Illuminate\Support\Traits\ForwardsCalls;
 use Illuminate\Support\Traits\ReflectsClosures;
 use PHPUnit\Framework\Assert as PHPUnit;
 
+use function count;
+use function is_array;
+use function is_null;
+use function is_string;
+use function sprintf;
+
 class MailFake implements Factory, Fake, Mailer, MailQueue
 {
-    use ForwardsCalls, ReflectsClosures;
+    use Conditionable, ForwardsCalls, ReflectsClosures;
 
     /**
      * The mailer instance.
@@ -31,7 +38,7 @@ class MailFake implements Factory, Fake, Mailer, MailQueue
     /**
      * The mailer currently being used to send a message.
      *
-     * @var string
+     * @var string|null
      */
     protected $currentMailer;
 
@@ -51,8 +58,6 @@ class MailFake implements Factory, Fake, Mailer, MailQueue
 
     /**
      * Create a new mail fake.
-     *
-     * @param  MailManager  $manager
      */
     public function __construct(MailManager $manager)
     {
@@ -190,7 +195,7 @@ class MailFake implements Factory, Fake, Mailer, MailQueue
     public function assertNothingSent()
     {
         $mailableNames = (new Collection($this->mailables))->map(
-            fn ($mailable) => get_class($mailable)
+            fn ($mailable) => $mailable::class
         )->join("\n- ");
 
         PHPUnit::assertEmpty($this->mailables, "The following mailables were sent unexpectedly:\n\n- $mailableNames\n");
@@ -300,7 +305,7 @@ class MailFake implements Factory, Fake, Mailer, MailQueue
     public function assertNothingQueued()
     {
         $mailableNames = (new Collection($this->queuedMailables))->map(
-            fn ($mailable) => get_class($mailable)
+            fn ($mailable) => $mailable::class
         )->join("\n- ");
 
         PHPUnit::assertEmpty($this->queuedMailables, "The following mailables were queued unexpectedly:\n\n- $mailableNames\n");
@@ -371,7 +376,7 @@ class MailFake implements Factory, Fake, Mailer, MailQueue
             return new Collection;
         }
 
-        $callback = $callback ?: fn () => true;
+        $callback = $callback ?: fn (): bool => true;
 
         return $this->mailablesOf($mailable)->filter(fn ($mailable) => $callback($mailable));
     }
@@ -402,7 +407,7 @@ class MailFake implements Factory, Fake, Mailer, MailQueue
             return new Collection;
         }
 
-        $callback = $callback ?: fn () => true;
+        $callback = $callback ?: fn (): bool => true;
 
         return $this->queuedMailablesOf($mailable)->filter(fn ($mailable) => $callback($mailable));
     }
@@ -426,7 +431,7 @@ class MailFake implements Factory, Fake, Mailer, MailQueue
      */
     protected function mailablesOf($type)
     {
-        return (new Collection($this->mailables))->filter(fn ($mailable) => $mailable instanceof $type);
+        return (new Collection($this->mailables))->filter(fn ($mailable): bool => $mailable instanceof $type);
     }
 
     /**
@@ -437,7 +442,7 @@ class MailFake implements Factory, Fake, Mailer, MailQueue
      */
     protected function queuedMailablesOf($type)
     {
-        return (new Collection($this->queuedMailables))->filter(fn ($mailable) => $mailable instanceof $type);
+        return (new Collection($this->queuedMailables))->filter(fn ($mailable): bool => $mailable instanceof $type);
     }
 
     /**
@@ -498,6 +503,18 @@ class MailFake implements Factory, Fake, Mailer, MailQueue
     }
 
     /**
+     * Send a new message with only an HTML part.
+     *
+     * @param  string  $html
+     * @param  \Closure|string  $callback
+     * @return void
+     */
+    public function html($html, $callback)
+    {
+        //
+    }
+
+    /**
      * Send a new message with only a raw text part.
      *
      * @param  string  $text
@@ -510,10 +527,21 @@ class MailFake implements Factory, Fake, Mailer, MailQueue
     }
 
     /**
+     * Send a new message with only a plain part.
+     *
+     * @param  string  $view
+     * @param  \Closure|string  $callback
+     * @return void
+     */
+    public function plain($view, array $data, $callback)
+    {
+        //
+    }
+
+    /**
      * Send a new message using a view.
      *
      * @param  \Illuminate\Contracts\Mail\Mailable|string|array  $view
-     * @param  array  $data
      * @param  \Closure|string|null  $callback
      * @return mixed|void
      */
@@ -526,7 +554,6 @@ class MailFake implements Factory, Fake, Mailer, MailQueue
      * Send a new message synchronously using a view.
      *
      * @param  \Illuminate\Contracts\Mail\Mailable|string|array  $mailable
-     * @param  array  $data
      * @param  \Closure|string|null  $callback
      * @return void
      */
@@ -601,6 +628,8 @@ class MailFake implements Factory, Fake, Mailer, MailQueue
      * @param  \BackedEnum|string|null  $queue
      * @param  \Illuminate\Contracts\Mail\Mailable  $view
      * @return mixed
+     *
+     * @deprecated Use the `onQueue()` method instead.
      */
     public function queueOn($queue, $view)
     {

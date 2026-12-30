@@ -4,7 +4,9 @@ namespace Illuminate\Console\Scheduling;
 
 use Illuminate\Support\Reflector;
 
+use function func_get_args;
 use function Illuminate\Support\enum_value;
+use function is_array;
 
 trait ManagesAttributes
 {
@@ -20,12 +22,12 @@ trait ManagesAttributes
      *
      * @var int|null
      */
-    public $repeatSeconds = null;
+    public $repeatSeconds;
 
     /**
      * The timezone the date should be evaluated on.
      *
-     * @var \DateTimeZone|string
+     * @var \DateTimeZone|string|null
      */
     public $timezone;
 

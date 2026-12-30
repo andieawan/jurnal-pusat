@@ -6,15 +6,10 @@ use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Facades\Lang;
 
+use function call_user_func;
+
 class ResetPassword extends Notification
 {
-    /**
-     * The password reset token.
-     *
-     * @var string
-     */
-    public $token;
-
     /**
      * The callback that should be used to create the reset password URL.
      *
@@ -25,18 +20,18 @@ class ResetPassword extends Notification
     /**
      * The callback that should be used to build the mail message.
      *
-     * @var (\Closure(mixed, string): \Illuminate\Notifications\Messages\MailMessage|\Illuminate\Contracts\Mail\Mailable)|null
+     * @var (\Closure(mixed, string): (\Illuminate\Notifications\Messages\MailMessage|\Illuminate\Contracts\Mail\Mailable))|null
      */
     public static $toMailCallback;
 
     /**
      * Create a notification instance.
      *
-     * @param  string  $token
+     * @param  string  $token  The password reset token.
      */
-    public function __construct(#[\SensitiveParameter] $token)
-    {
-        $this->token = $token;
+    public function __construct(
+        #[\SensitiveParameter] public $token,
+    ) {
     }
 
     /**
@@ -54,7 +49,7 @@ class ResetPassword extends Notification
      * Build the mail representation of the notification.
      *
      * @param  mixed  $notifiable
-     * @return \Illuminate\Notifications\Messages\MailMessage
+     * @return \Illuminate\Notifications\Messages\MailMessage|\Illuminate\Contracts\Mail\Mailable
      */
     public function toMail($notifiable)
     {

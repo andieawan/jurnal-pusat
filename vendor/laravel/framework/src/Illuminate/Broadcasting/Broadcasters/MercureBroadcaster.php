@@ -12,10 +12,15 @@ use RuntimeException;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\Mercure\Authorization;
 use Symfony\Component\Mercure\Exception\ExceptionInterface as MercureExceptionInterface;
+use Symfony\Component\Mercure\FrankenPhpHub;
 use Symfony\Component\Mercure\HubInterface;
 use Symfony\Component\Mercure\HubRegistry;
 use Symfony\Component\Mercure\Jwt\Grant;
 use Symfony\Component\Mercure\Update;
+
+use function count;
+use function function_exists;
+use function sprintf;
 
 /**
  * @author Kévin Dunglas <kevin@dunglas.dev>
@@ -42,12 +47,6 @@ class MercureBroadcaster extends Broadcaster
      * default is a "laravel.alt" URL: ".alt" is reserved outside the DNS
      * ([RFC 9476](https://www.rfc-editor.org/rfc/rfc9476.html)), so the
      * IRI is guaranteed non-resolvable and unsquattable.
-     *
-     * @param  \Symfony\Component\Mercure\HubInterface  $hub
-     * @param  int  $expiration
-     * @param  \Illuminate\Broadcasting\Mercure\ChannelEncrypter|null  $encrypter
-     * @param  string  $topicPrefix
-     * @param  bool  $clientEvents
      */
     public function __construct(
         protected HubInterface $hub,
@@ -91,7 +90,7 @@ class MercureBroadcaster extends Broadcaster
 
         if ($channelNames === [] ||
             count($channelNames) > 100 ||
-            $channelNames !== array_filter($channelNames, 'is_string')) {
+            $channelNames !== array_filter($channelNames, is_string(...))) {
             throw new AccessDeniedHttpException;
         }
 
@@ -210,6 +209,10 @@ class MercureBroadcaster extends Broadcaster
             return;
         }
 
+        if ($this->hub instanceof FrankenPhpHub && ! function_exists('mercure_publish')) {
+            throw new BroadcastException('Mercure broadcasting through FrankenPHP\'s built-in hub is only available to requests served by FrankenPHP. Configure a "url" to broadcast from other processes, such as the CLI or queue workers.');
+        }
+
         $socket = Arr::pull($payload, 'socket');
 
         $publicChannels = [];
@@ -282,7 +285,6 @@ class MercureBroadcaster extends Broadcaster
     /**
      * Set the Mercure hub instance.
      *
-     * @param  \Symfony\Component\Mercure\HubInterface  $hub
      * @return void
      */
     public function setHub(HubInterface $hub)
@@ -324,7 +326,7 @@ class MercureBroadcaster extends Broadcaster
             'event' => $event,
             'payload' => $payload,
             'socket' => $socket,
-        ], fn ($value) => $value !== null), JSON_THROW_ON_ERROR);
+        ], fn ($value): bool => $value !== null), JSON_THROW_ON_ERROR);
     }
 
     /**

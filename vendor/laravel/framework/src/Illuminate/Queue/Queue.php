@@ -13,12 +13,14 @@ use Illuminate\Contracts\Encryption\Encrypter;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
+use Illuminate\Events\CallQueuedListener;
 use Illuminate\Queue\Attributes\Backoff;
 use Illuminate\Queue\Attributes\CountCrashesAsExceptions;
 use Illuminate\Queue\Attributes\DeleteWhenMissingModels;
 use Illuminate\Queue\Attributes\FailOnTimeout;
 use Illuminate\Queue\Attributes\MaxExceptions;
 use Illuminate\Queue\Attributes\ReadsQueueAttributes;
+use Illuminate\Queue\Attributes\RetryFor;
 use Illuminate\Queue\Attributes\Timeout;
 use Illuminate\Queue\Attributes\Tries;
 use Illuminate\Queue\Events\JobQueued;
@@ -30,6 +32,11 @@ use Illuminate\Support\Queue\Concerns\ResolvesQueueRoutes;
 use Illuminate\Support\Str;
 use RuntimeException;
 use Throwable;
+
+use function is_null;
+use function is_object;
+use function is_string;
+use function sprintf;
 
 abstract class Queue
 {
@@ -59,7 +66,7 @@ abstract class Queue
     /**
      * Indicates that jobs should be dispatched after all database transactions have committed.
      *
-     * @var bool
+     * @var bool|null
      */
     protected $dispatchAfterCommit;
 
@@ -200,7 +207,7 @@ abstract class Queue
                 : serialize(clone $job);
         } catch (Throwable $e) {
             throw new RuntimeException(
-                sprintf('Failed to serialize job of type [%s]: %s', get_class($job), $e->getMessage()),
+                sprintf('Failed to serialize job of type [%s]: %s', $job::class, $e->getMessage()),
                 0,
                 $e
             );
@@ -208,7 +215,7 @@ abstract class Queue
 
         return array_merge($payload, [
             'data' => array_merge($payload['data'], [
-                'commandName' => get_class($job),
+                'commandName' => $job::class,
                 'command' => $command,
             ]),
         ]);
@@ -224,7 +231,7 @@ abstract class Queue
     {
         return method_exists($job, 'displayName')
             ? $job->displayName()
-            : get_class($job);
+            : $job::class;
     }
 
     /**
@@ -276,7 +283,9 @@ abstract class Queue
     public function getJobExpiration($job)
     {
         if (! method_exists($job, 'retryUntil') && ! isset($job->retryUntil)) {
-            return;
+            $retryFor = $this->getAttributeValue($job, RetryFor::class);
+
+            return is_null($retryFor) ? null : $this->availableAt($retryFor);
         }
 
         $expiration = $job->retryUntil ?? $job->retryUntil();
@@ -377,7 +386,7 @@ abstract class Queue
                 function () use ($queue, $job, $payload, $delay, $callback) {
                     $this->raiseJobQueueingEvent($queue, $job, $payload, $delay);
 
-                    return tap($callback($payload, $queue, $delay), function ($jobId) use ($queue, $job, $payload, $delay) {
+                    return tap($callback($payload, $queue, $delay), function ($jobId) use ($queue, $job, $payload, $delay): void {
                         $this->raiseJobQueuedEvent($queue, $jobId, $job, $payload, $delay);
                     });
                 }
@@ -386,7 +395,7 @@ abstract class Queue
 
         $this->raiseJobQueueingEvent($queue, $job, $payload, $delay);
 
-        return tap($callback($payload, $queue, $delay), function ($jobId) use ($queue, $job, $payload, $delay) {
+        return tap($callback($payload, $queue, $delay), function ($jobId) use ($queue, $job, $payload, $delay): void {
             $this->raiseJobQueuedEvent($queue, $jobId, $job, $payload, $delay);
         });
     }
@@ -413,7 +422,6 @@ abstract class Queue
     /**
      * Partition the given jobs by whether they should be deferred until the active database transaction commits.
      *
-     * @param  array  $jobs
      * @return array{0: array, 1: array}
      */
     protected function partitionJobsByAfterCommit(array $jobs)
@@ -436,13 +444,14 @@ abstract class Queue
      */
     protected function registerRollbackCallbacksForJobsThatDispatchAfterCommit($job)
     {
-        if ($job instanceof ShouldBeUnique) {
+        if ($job instanceof ShouldBeUnique ||
+            ($job instanceof CallQueuedListener && $job->shouldBeUnique())) {
             $owner = isset(class_uses_recursive($job)[Queueable::class])
                 ? ($job->uniqueLockOwner ?? '')
                 : null;
 
             $this->container->make('db.transactions')->addCallbackForRollback(
-                function () use ($job, $owner) {
+                function () use ($job, $owner): void {
                     if ($owner === '') {
                         return;
                     }
@@ -454,7 +463,7 @@ abstract class Queue
 
         if (! empty($job->debounceOwner ?? '')) {
             $this->container->make('db.transactions')->addCallbackForRollback(
-                function () use ($job) {
+                function () use ($job): void {
                     (new DebounceLock($this->container->make(Cache::class)))->release($job, $job->debounceOwner ?? '');
                 }
             );
@@ -464,7 +473,7 @@ abstract class Queue
     /**
      * Raise the job queueing event.
      *
-     * @param  string  $queue
+     * @param  string|null  $queue
      * @param  \Closure|string|object  $job
      * @param  string  $payload
      * @param  \DateTimeInterface|\DateInterval|int|null  $delay

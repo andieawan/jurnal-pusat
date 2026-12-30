@@ -5,6 +5,7 @@ namespace Illuminate\Foundation\Testing\Concerns;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Application as Artisan;
 use Illuminate\Cookie\Middleware\EncryptCookies;
+use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Migrations\Migrator;
@@ -22,6 +23,7 @@ use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Foundation\Testing\DatabaseTruncation;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Foundation\Testing\WithCachedConnections;
 use Illuminate\Foundation\Testing\WithFaker;
 use Illuminate\Foundation\Testing\WithoutMiddleware;
 use Illuminate\Http\Client\Response;
@@ -43,8 +45,11 @@ use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Validator;
 use Illuminate\View\Component;
+use JMac\Testing\Double;
+use JMac\Testing\DoubleInterface;
+use Laravel\Prompts\Prompt;
 use Mockery;
-use Mockery\Exception\InvalidCountException;
+use Mockery\LegacyMockInterface;
 use PHPUnit\Metadata\Annotation\Parser\Registry as PHPUnitRegistry;
 use ReflectionClass;
 use Throwable;
@@ -90,11 +95,13 @@ trait InteractsWithTestCaseLifecycle
      * Setup the test environment.
      *
      * @internal
-     *
-     * @return void
      */
     protected function setUpTheTestEnvironment(): void
     {
+        if (Facade::usesDouble()) {
+            Double::enableAutoVerify();
+        }
+
         Facade::clearResolvedInstances();
 
         if (! $this->app) {
@@ -119,8 +126,6 @@ trait InteractsWithTestCaseLifecycle
      *
      * @internal
      *
-     * @return void
-     *
      * @throws \Throwable
      */
     protected function tearDownTheTestEnvironment(): void
@@ -129,6 +134,8 @@ trait InteractsWithTestCaseLifecycle
             $this->callBeforeApplicationDestroyedCallbacks();
 
             ParallelTesting::callTearDownTestCaseCallbacks($this);
+
+            $this->disconnectDatabaseConnections();
 
             $this->app->flush();
 
@@ -150,13 +157,7 @@ trait InteractsWithTestCaseLifecycle
                 $this->addToAssertionCount($container->mockery_getExpectationCount());
             }
 
-            try {
-                Mockery::close();
-            } catch (InvalidCountException $e) {
-                if (! Str::contains($e->getMethodName(), ['doWrite', 'askQuestion'])) {
-                    throw $e;
-                }
-            }
+            Mockery::close();
         }
 
         if (class_exists(Carbon::class)) {
@@ -179,6 +180,10 @@ trait InteractsWithTestCaseLifecycle
         }
 
         $this->flushState();
+
+        if (Facade::usesDouble()) {
+            Double::verifyAll(testFailed: ! $this->status()->isSuccess());
+        }
 
         if ($this->callbackException) {
             throw $this->callbackException;
@@ -207,8 +212,10 @@ trait InteractsWithTestCaseLifecycle
         Lottery::determineResultsNormally();
         Markdown::flushState();
         Migrator::withoutMigrations([]);
+        Once::enable();
         Once::flush();
         PreventRequestsDuringMaintenance::flushState();
+        Prompt::flushState();
         Queue::createPayloadUsing(null);
         RegisterProviders::flushState();
         Response::flushState();
@@ -223,6 +230,26 @@ trait InteractsWithTestCaseLifecycle
     }
 
     /**
+     * Disconnect every resolved database connection of the application.
+     */
+    protected function disconnectDatabaseConnections(): void
+    {
+        if (! $this->app->resolved('db')) {
+            return;
+        }
+
+        $database = $this->app->make('db');
+
+        if (! $database instanceof DatabaseManager || $database instanceof LegacyMockInterface || $database instanceof DoubleInterface) {
+            return;
+        }
+
+        foreach ($database->getConnections() as $connection) {
+            $connection->disconnect();
+        }
+    }
+
+    /**
      * Boot the testing helper traits.
      *
      * @return array
@@ -230,6 +257,10 @@ trait InteractsWithTestCaseLifecycle
     protected function setUpTraits()
     {
         $uses = $this->traitsUsedByTest ?? class_uses_recursive(static::class);
+
+        if (isset($uses[WithCachedConnections::class])) {
+            $this->restoreCachedConnections();
+        }
 
         if (isset($uses[RefreshDatabase::class])) {
             $this->refreshDatabase();
@@ -288,7 +319,7 @@ trait InteractsWithTestCaseLifecycle
     public static function tearDownAfterClassUsingTestCase()
     {
         if (class_exists(PHPUnitRegistry::class)) {
-            (function () {
+            (function (): void {
                 $this->classDocBlocks = [];
                 $this->methodDocBlocks = [];
             })->call(PHPUnitRegistry::getInstance());
@@ -298,7 +329,6 @@ trait InteractsWithTestCaseLifecycle
     /**
      * Register a callback to be run after the application is created.
      *
-     * @param  callable  $callback
      * @return void
      */
     public function afterApplicationCreated(callable $callback)
@@ -313,7 +343,6 @@ trait InteractsWithTestCaseLifecycle
     /**
      * Register a callback to be run before the application is destroyed.
      *
-     * @param  callable  $callback
      * @return void
      */
     protected function beforeApplicationDestroyed(callable $callback)

@@ -38,12 +38,30 @@ use Symfony\Component\HttpFoundation\HeaderBag;
 use Throwable;
 use WeakMap;
 
+use function defined;
+use function gettype;
+use function in_array;
+use function is_array;
+use function is_bool;
+use function is_int;
+use function is_null;
+use function is_object;
+use function is_scalar;
+use function is_string;
+use function sprintf;
+use function strlen;
+
 class ExceptionReporter
 {
     /**
      * Indicates the currently reporting exception is a view exception.
      */
     protected bool $reportingViewException = false;
+
+    /**
+     * The Blade mapper resolved for the currently reporting exception.
+     */
+    protected ?BladeMapper $bladeMapper = null;
 
     /**
      * The captured identifiers, keyed by exception.
@@ -125,6 +143,11 @@ class ExceptionReporter
     ];
 
     /**
+     * The memory reserved for reporting fatal errors.
+     */
+    protected ?string $reservedMemory;
+
+    /**
      * Create a new Exception Reporter instance.
      *
      * @param  array{
@@ -137,11 +160,13 @@ class ExceptionReporter
      */
     public function __construct(
         protected Events $events,
-        protected Closure|BladeMapper $bladeMapper,
+        protected Closure $bladeMapperResolver,
         protected string $basePath,
         protected array $config,
     ) {
         $this->exceptionIds = new WeakMap;
+
+        $this->reservedMemory = str_repeat('x', 32768);
     }
 
     /**
@@ -149,10 +174,16 @@ class ExceptionReporter
      */
     public function __invoke(Throwable $e): ?bool
     {
+        if ($e instanceof FatalError) {
+            $this->reservedMemory = null;
+        }
+
         $previousReportingViewException = $this->reportingViewException;
+        $previousBladeMapper = $this->bladeMapper;
 
         try {
             $this->reportingViewException = $this->isViewException($e);
+            $this->bladeMapper = null;
 
             $e = $this->unwrapViewException($e);
 
@@ -167,6 +198,7 @@ class ExceptionReporter
             return null;
         } finally {
             $this->reportingViewException = $previousReportingViewException;
+            $this->bladeMapper = $previousBladeMapper;
 
             if ($this->scheduledTaskAwaitingFailureReport) {
                 $this->flushScheduledTaskContext();
@@ -308,7 +340,7 @@ class ExceptionReporter
     /**
      * Retrieve the request headers.
      *
-     * @return array<string, list<string|null>>
+     * @return array<string, list<string|null>>|null
      */
     protected function requestHeaders(): ?array
     {
@@ -392,7 +424,7 @@ class ExceptionReporter
     protected function redactCookieHeaderValue(string $value): string
     {
         try {
-            return implode('; ', array_map(function ($cookie) {
+            return implode('; ', array_map(function (string $cookie): string {
                 if (! str_contains($cookie, '=')) {
                     throw new RuntimeException('Invalid cookie format.');
                 }
@@ -1289,9 +1321,7 @@ class ExceptionReporter
      */
     protected function bladeMapper(): BladeMapper
     {
-        return $this->bladeMapper instanceof Closure
-            ? $this->bladeMapper = ($this->bladeMapper)()
-            : $this->bladeMapper;
+        return $this->bladeMapper ??= ($this->bladeMapperResolver)();
     }
 
     /**

@@ -2,6 +2,8 @@
 
 namespace Illuminate\Hashing;
 
+use function is_null;
+
 abstract class AbstractHasher
 {
     /**
@@ -19,8 +21,7 @@ abstract class AbstractHasher
      * Check the given plain value against a hash.
      *
      * @param  string  $value
-     * @param  string  $hashedValue
-     * @param  array  $options
+     * @param  string|null  $hashedValue
      * @return bool
      */
     public function check(#[\SensitiveParameter] $value, $hashedValue, array $options = [])
